@@ -23,6 +23,16 @@ import sys
 import urllib.request
 import zipfile
 
+# Windows-раннеры GitHub Actions используют cp1252 — без этого русский текст
+# в print() падал бы с UnicodeEncodeError.
+try:
+    if getattr(sys.stdout, "reconfigure", None):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if getattr(sys.stderr, "reconfigure", None):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ZIP_URL = "https://github.com/Flowseal/tg-ws-proxy/archive/refs/heads/main.zip"
 NEED = {
