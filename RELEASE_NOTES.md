@@ -31,14 +31,14 @@
 ### Контрольные суммы SHA-256
 
 ```text
-ed229ee9452b52855bbbd53278c9dc356e4fe19e20c7f87399105d1825f4a9b1  ProxyDom-v1.1.0-win64.exe
-7f096ad2e28a20fec3cb538fb0a8ffc951cedc0cb7687952f3a15e1bfacf26b1  ProxyDom-v1.1.0-win64.zip
+02299060e9898ed02890c7185e185187292f7e983ca7ab3d414ec3941ff11936  ProxyDom-v1.1.0-win64.exe
+d639bd503335b4ec6fbf53709983e5e9b01e7c7b0228ab32fc68b04a3c890dc8  ProxyDom-v1.1.0-win64.zip
 ```
 
 Файл `SHA256SUMS.txt` приложен к релизу. Проверь скачанный файл по хешу:
 
-- VirusTotal: <https://www.virustotal.com/gui/file/ed229ee9452b52855bbbd53278c9dc356e4fe19e20c7f87399105d1825f4a9b1>
-- Kaspersky OpenTip: <https://opentip.kaspersky.com/ed229ee9452b52855bbbd53278c9dc356e4fe19e20c7f87399105d1825f4a9b1>
+- VirusTotal: <https://www.virustotal.com/gui/file/02299060e9898ed02890c7185e185187292f7e983ca7ab3d414ec3941ff11936>
+- Kaspersky OpenTip: <https://opentip.kaspersky.com/02299060e9898ed02890c7185e185187292f7e983ca7ab3d414ec3941ff11936>
 
 > Для сетевых инструментов (прокси, фрагментация TLS) отдельные антивирусы могут показывать ложные срабатывания. Код открыт — проверяйте исходники и собирайте сами: `python build_exe.py`.
 
