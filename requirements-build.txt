@@ -1,0 +1,9 @@
+# Зависимости для сборки ProxyDom.exe (build_exe.py) и запуска из исходников
+pyinstaller>=6.10
+pillow>=10
+pystray>=0.19
+httpx[http2]>=0.27
+h2>=4.1
+certifi
+cryptography
+psutil

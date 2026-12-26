@@ -42,7 +42,39 @@ try:
 except Exception:
     pass
 NEED_DEPS = ["httpx[http2]", "certifi", "h2", "cryptography"]
-SECRET_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "secret.txt")
+
+
+def app_dir() -> str:
+    """Папка приложения: рядом с exe в сборке, рядом со скриптом в исходниках.
+
+    Важно: в exe-режиме скрипт-воркер исполняется из временной папки _MEIPASS,
+    поэтому secret.txt обязан лежать рядом с ProxyDom.exe, иначе секрет
+    терялся бы при каждом запуске.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def read_version() -> str:
+    bases = []
+    mp = getattr(sys, "_MEIPASS", None)
+    if mp:
+        bases.append(str(mp))
+    bases.append(app_dir())
+    for base in bases:
+        try:
+            with open(os.path.join(base, "VERSION"), "r", encoding="utf-8") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return "1.1.0"
+
+
+VERSION = read_version()
+SECRET_FILE = os.path.join(app_dir(), "secret.txt")
 
 
 def log(msg: str) -> None:
@@ -181,8 +213,12 @@ def get_or_create_secret(cli_secret: str | None) -> str:
         s = s[2:]  # в secret.txt храним чистый hex, dd добавляем только в ссылку
     if not re.fullmatch(r"[0-9a-f]{32}", s or ""):
         s = secrets.token_hex(16)
-        with open(SECRET_FILE, "w", encoding="utf-8") as f:
-            f.write(s)
+        try:
+            os.makedirs(os.path.dirname(SECRET_FILE) or ".", exist_ok=True)
+            with open(SECRET_FILE, "w", encoding="utf-8") as f:
+                f.write(s)
+        except OSError as e:
+            log(f"[!] не смог сохранить secret.txt: {e}")
         log(f"[*] Сгенерировал новый secret и сохранил в secret.txt: {s}")
     else:
         # закрепим на диске, чтобы не менялся при перезапусках
@@ -247,7 +283,7 @@ def main() -> None:
 
     print()
     print("=" * 60)
-    print("  TG WS Proxy запущен (домашний режим)")
+    print(f"  ProxyDom v{VERSION} — TG WS Proxy запущен (домашний режим)")
     print(f"  Слушаю: {args.host}:{args.port}")
     print(f"  Локальный IP для телефона: {lan_ip}")
     print()

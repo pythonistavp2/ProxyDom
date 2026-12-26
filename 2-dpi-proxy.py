@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # ============================================================================
-# [2/3] DPI BYPASS PROXY :8888  (HTTP + SOCKS5, TCP-фрагментация TLS)
+# ProxyDom v1.1.0 — [2/3] DPI BYPASS PROXY :8888 (HTTP + SOCKS5, TCP-фрагментация TLS)
 # Что это: обход DPI для YouTube / Discord / GoogleVideo в браузере.
 #          Без DNS, без WinDivert, без прав администратора.
 # Порт: 8888 (HTTP-прокси и SOCKS5 на одном порту).
@@ -11,7 +11,7 @@
 # ============================================================================
 """
 Домашний обход без DNS и без WinDivert.
-Запуск на ПК:  python home_proxy.py
+Запуск на ПК:  python 2-dpi-proxy.py
   - слушает 0.0.0.0:8888 (HTTP-прокси + SOCKS5 на одном порту)
   - режет TLS ClientHello на куски с микрозадержкой (аналог zapret multisplit),
     DPI не узнаёт SNI и пропускает youtube / discord / googlevideo по TCP.
@@ -32,6 +32,7 @@ import socket
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 try:
     # Консоль Windows часто в cp1251 и падает на символах вне её.
@@ -43,22 +44,68 @@ except Exception:
     pass
 
 BUF = 64 * 1024
-TIMEOUT = 15
+TIMEOUT = 15.0
+IDLE_TIMEOUT = 60.0
+
+
+def read_version() -> str:
+    if getattr(sys, "frozen", False):
+        bases = [os.path.dirname(os.path.abspath(sys.executable))]
+    else:
+        bases = [os.path.dirname(os.path.abspath(__file__))]
+    mp = getattr(sys, "_MEIPASS", None)
+    if mp:
+        bases.insert(0, str(mp))
+    for base in bases:
+        try:
+            with open(os.path.join(base, "VERSION"), "r", encoding="utf-8") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return "1.1.0"
+
+
+VERSION = read_version()
 
 
 def log(*a):
-    print(*a, flush=True)
+    try:
+        print(*a, flush=True)
+    except Exception:
+        pass
 
 
 def get_lan_ip() -> str:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ip = ""
     try:
         s.connect(("8.8.8.8", 80))
-        return s.getsockname()[0]
+        ip = s.getsockname()[0]
     except Exception:
-        return "127.0.0.1"
+        ip = ""
     finally:
-        s.close()
+        try:
+            s.close()
+        except Exception:
+            pass
+    if not ip or ip.startswith("127."):
+        try:
+            cand = socket.gethostbyname(socket.gethostname())
+            if cand and not cand.startswith("127."):
+                ip = cand
+        except Exception:
+            pass
+    return ip if ip and not ip.startswith("127.") else "127.0.0.1"
+
+
+def tune_socket(sock: socket.socket) -> None:
+    """Отключаем алгоритм Нейгла: прокси должен пересылать мелкие куски сразу."""
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except Exception:
+        pass
 
 
 def send_fragmented(sock: socket.socket, data: bytes, delay: float) -> None:
@@ -75,18 +122,23 @@ def send_fragmented(sock: socket.socket, data: bytes, delay: float) -> None:
             parts.append(data[1:])
     else:
         parts.append(data)
-    for p in parts:
+    for i, p in enumerate(parts):
         if not p:
             continue
         sock.sendall(p)
-        if delay > 0 and p is not parts[-1]:
+        if delay > 0 and i < len(parts) - 1:
             time.sleep(delay)
 
 
+def is_tls_hello(data: bytes) -> bool:
+    return len(data) >= 3 and data[0] == 0x16 and data[1] == 0x03
+
+
 def pipe_direct(a: socket.socket, b: socket.socket) -> None:
+    """Перекачка a -> b до EOF/таймаута, затем аккуратно закрываем полуканалы."""
     try:
         while True:
-            r, _, _ = select.select([a], [], [], 60)
+            r, _, _ = select.select([a], [], [], IDLE_TIMEOUT)
             if not r:
                 break
             d = a.recv(BUF)
@@ -105,21 +157,30 @@ def pipe_direct(a: socket.socket, b: socket.socket) -> None:
         pass
 
 
-def relay_with_split(client: socket.socket, remote: socket.socket, delay: float) -> None:
-    """client -> remote: первый пакет режем, дальше прозрачно. remote -> client: прозрачно."""
+def relay(client: socket.socket, remote: socket.socket, delay: float,
+          initial: bytes = b"", fragment_initial: bool = False) -> None:
+    """Двусторонний релей.
+
+    initial — уже прочитанные байты от клиента (их отправляем первыми).
+    fragment_initial=True — если это TLS ClientHello, режем его на куски.
+    """
+    for s in (client, remote):
+        try:
+            s.settimeout(None)
+        except Exception:
+            pass
+    tune_socket(client)
+    tune_socket(remote)
     t = threading.Thread(target=pipe_direct, args=(remote, client), daemon=True)
     t.start()
     try:
-        client.settimeout(TIMEOUT)
-        first = client.recv(BUF)
-        if first:
-            # TLS ClientHello начинается с 0x16 0x03, остальное (plain http) шлём как есть
-            if len(first) >= 3 and first[0] == 0x16 and first[1] == 0x03:
-                send_fragmented(remote, first, delay)
+        if initial:
+            if fragment_initial and is_tls_hello(initial):
+                send_fragmented(remote, initial, delay)
             else:
-                remote.sendall(first)
+                remote.sendall(initial)
         while True:
-            r, _, _ = select.select([client], [], [], 60)
+            r, _, _ = select.select([client], [], [], IDLE_TIMEOUT)
             if not r:
                 break
             d = client.recv(BUF)
@@ -129,17 +190,40 @@ def relay_with_split(client: socket.socket, remote: socket.socket, delay: float)
     except Exception:
         pass
     finally:
-        try:
-            client.close()
-        except Exception:
-            pass
-        try:
-            remote.close()
-        except Exception:
-            pass
+        for s in (client, remote):
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def split_hostport(target: str, default_port: int) -> tuple[str, int]:
+    """'host:port', '[::1]:443' или 'host' -> (host, port)."""
+    target = target.strip()
+    if target.startswith("["):
+        host, _, rest = target[1:].partition("]")
+        if rest.startswith(":"):
+            return host, int(rest[1:])
+        return host, default_port
+    if ":" in target:
+        h, p = target.rsplit(":", 1)
+        return h, int(p)
+    return target, default_port
+
+
+def _http_error(client: socket.socket, code: str) -> None:
+    try:
+        client.sendall(f"HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
+    except Exception:
+        pass
+    try:
+        client.close()
+    except Exception:
+        pass
 
 
 def handle_http(client: socket.socket, first: bytes, delay: float) -> None:
+    remote = None
     try:
         head = first
         client.settimeout(5)
@@ -148,134 +232,198 @@ def handle_http(client: socket.socket, first: bytes, delay: float) -> None:
             if not d:
                 break
             head += d
-    except Exception:
-        client.close()
-        return
-    try:
-        request_line = head.split(b"\r\n", 1)[0].decode("latin-1")
-    except Exception:
-        client.close()
-        return
-    parts = request_line.split()
-    if len(parts) < 2:
-        client.close()
-        return
-    method, target = parts[0].upper(), parts[1]
+        if b"\r\n\r\n" not in head:
+            _http_error(client, "400 Bad Request")
+            return
+        head_part, extra = head.split(b"\r\n\r\n", 1)
+        try:
+            request_line = head_part.split(b"\r\n", 1)[0].decode("latin-1")
+        except Exception:
+            _http_error(client, "400 Bad Request")
+            return
+        parts = request_line.split()
+        if len(parts) < 2:
+            _http_error(client, "400 Bad Request")
+            return
+        method, target = parts[0].upper(), parts[1]
 
-    hostport = None
-    if method == "CONNECT":
-        hostport = target
-        try:
-            h, p = hostport.rsplit(":", 1)
-            remote = socket.create_connection((h, int(p)), timeout=TIMEOUT)
-        except Exception:
+        if method == "CONNECT":
             try:
-                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                h, p = split_hostport(target, 443)
+                remote = socket.create_connection((h, p), timeout=TIMEOUT)
             except Exception:
-                pass
-            client.close()
+                _http_error(client, "502 Bad Gateway")
+                return
+            try:
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            except Exception:
+                try:
+                    remote.close()
+                except Exception:
+                    pass
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                return
+            # Клиент может прислать ClientHello сразу вместе с CONNECT (extra).
+            first_data = extra
+            if not first_data:
+                try:
+                    client.settimeout(TIMEOUT)
+                    first_data = client.recv(BUF)
+                except Exception:
+                    first_data = b""
+            if not first_data:
+                try:
+                    remote.close()
+                except Exception:
+                    pass
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                return
+            relay(client, remote, delay, initial=first_data, fragment_initial=True)
             return
-        try:
-            client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        except Exception:
-            remote.close()
-            client.close()
-            return
-        relay_with_split(client, remote, delay)
-        return
-    else:
+
         # обычный GET http://host/path
         if target.startswith("http://"):
-            rest = target[7:]
-            slash = rest.find("/")
-            hostport_s = rest if slash == -1 else rest[:slash]
-            path = "/" if slash == -1 else rest[slash:]
-            if ":" in hostport_s:
-                h, p = hostport_s.rsplit(":", 1)
-                port = int(p)
-            else:
-                h, port = hostport_s, 80
+            try:
+                u = urlsplit(target)
+                h = u.hostname or ""
+                port = u.port or 80
+                path = u.path or "/"
+                if u.query:
+                    path += "?" + u.query
+                if not h:
+                    raise ValueError("no host")
+            except Exception:
+                _http_error(client, "400 Bad Request")
+                return
             try:
                 remote = socket.create_connection((h, port), timeout=TIMEOUT)
             except Exception:
-                try:
-                    client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
-                except Exception:
-                    pass
-                client.close()
+                _http_error(client, "502 Bad Gateway")
                 return
             # переписываем абсолютный URI в относительный
-            lines = head.split(b"\r\n")
+            lines = head_part.split(b"\r\n")
             lines[0] = f"{method} {path} HTTP/1.1".encode("latin-1")
-            remote.sendall(b"\r\n".join(lines))
-            relay_with_split(client, remote, 0)
-            return
-        else:
+            new_head = b"\r\n".join(lines) + b"\r\n\r\n" + extra
             try:
-                client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                remote.sendall(new_head)
             except Exception:
-                pass
-            client.close()
+                _http_error(client, "502 Bad Gateway")
+                return
+            relay(client, remote, 0)
             return
+
+        _http_error(client, "400 Bad Request")
+    except Exception:
+        for s in (client, remote):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+
+class _Reader:
+    """Буферизованное чтение из сокета: не теряет байты, пришедшие «вперёд»."""
+
+    def __init__(self, sock: socket.socket, buf: bytes = b""):
+        self.sock = sock
+        self.buf = bytearray(buf)
+
+    def read(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            d = self.sock.recv(BUF)
+            if not d:
+                raise ConnectionError("eof")
+            self.buf.extend(d)
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def take(self) -> bytes:
+        out = bytes(self.buf)
+        self.buf.clear()
+        return out
+
+
+def _socks_reply(client: socket.socket, rep: int) -> None:
+    try:
+        client.sendall(bytes([0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+    except Exception:
+        pass
 
 
 def handle_socks5(client: socket.socket, first: bytes, delay: float) -> None:
+    remote = None
     try:
         client.settimeout(TIMEOUT)
-        # first = VER NMETHODS METHODS...
-        if len(first) < 2:
-            first += client.recv(BUF)
-        nmethods = first[1]
-        while len(first) < 2 + nmethods:
-            first += client.recv(BUF)
-        client.sendall(b"\x05\x00")  # no auth
-        # запрос: VER CMD RSV ATYP ADDR PORT
-        req = client.recv(4)
-        if len(req) < 4:
+        r = _Reader(client, first)
+        ver, nmethods = r.read(2)
+        if ver != 5:
             client.close()
             return
+        r.read(nmethods)
+        client.sendall(b"\x05\x00")  # no auth
+        req = r.read(4)             # VER CMD RSV ATYP
         ver, cmd, _, atyp = req[0], req[1], req[2], req[3]
-        if ver != 5 or cmd != 1:
+        if ver != 5 or cmd != 1:    # поддерживаем только CONNECT
+            _socks_reply(client, 0x07)
             try:
-                client.sendall(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+                client.close()
             except Exception:
                 pass
-            client.close()
             return
-        if atyp == 1:  # IPv4
-            addr = client.recv(4)
-            host = socket.inet_ntoa(addr)
-        elif atyp == 3:  # domain
-            ln = client.recv(1)[0]
-            host = client.recv(ln).decode()
-        elif atyp == 4:  # IPv6
-            addr = client.recv(16)
-            host = socket.inet_ntop(socket.AF_INET6, addr)
+        if atyp == 1:               # IPv4
+            host = socket.inet_ntoa(r.read(4))
+        elif atyp == 3:             # domain
+            ln = r.read(1)[0]
+            host = r.read(ln).decode("utf-8", "replace")
+        elif atyp == 4:             # IPv6
+            host = socket.inet_ntop(socket.AF_INET6, r.read(16))
         else:
-            client.close()
+            _socks_reply(client, 0x08)
+            try:
+                client.close()
+            except Exception:
+                pass
             return
-        port = int.from_bytes(client.recv(2), "big")
+        port = int.from_bytes(r.read(2), "big")
+        leftover = r.take()         # данные, пришедшие сразу после запроса
         try:
             remote = socket.create_connection((host, port), timeout=TIMEOUT)
         except Exception:
+            _socks_reply(client, 0x05)
             try:
-                client.sendall(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+                client.close()
             except Exception:
                 pass
-            client.close()
             return
         try:
             client.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
         except Exception:
-            remote.close()
-            client.close()
+            try:
+                remote.close()
+            except Exception:
+                pass
+            try:
+                client.close()
+            except Exception:
+                pass
             return
-        relay_with_split(client, remote, delay if port == 443 else 0)
+        relay(client, remote, delay if port in (443, 8443) else 0,
+              initial=leftover, fragment_initial=True)
     except Exception:
-        try:
-            client.close()
-        except Exception:
-            pass
+        for s in (client, remote):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
 
 
 def handle_client(conn: socket.socket, delay: float) -> None:
@@ -294,10 +442,16 @@ def handle_client(conn: socket.socket, delay: float) -> None:
         except Exception:
             pass
         return
-    if first[0] == 0x05:
-        handle_socks5(conn, first, delay)
-    else:
-        handle_http(conn, first, delay)
+    try:
+        if first[0] == 0x05:
+            handle_socks5(conn, first, delay)
+        else:
+            handle_http(conn, first, delay)
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def main() -> None:
@@ -308,7 +462,7 @@ def main() -> None:
     args = ap.parse_args()
     if os.name == "nt" and not getattr(sys, "frozen", False):  # подпись окна в панели задач
         try:
-            os.system("title [2/3] DPI Proxy :8888 (YouTube/Discord)")
+            os.system(f"title [2/3] ProxyDom DPI Proxy :{args.port}")
         except Exception:
             pass
 
@@ -323,8 +477,8 @@ def main() -> None:
     lan = get_lan_ip()
     log("")
     log("=" * 60)
-    log("  Домашний прокси запущен")
-    log(f"  Слушаю: {args.host}:{args.port}  (HTTP + SOCKS5)")
+    log(f"  ProxyDom v{VERSION} — DPI-прокси запущен")
+    log(f"  Слушаю: {args.host}:{args.port}  (HTTP + SOCKS5, задержка {args.delay} с)")
     log("")
     log(f"  ПК:        127.0.0.1:{args.port}")
     log(f"  ТЕЛЕФОН:   {lan}:{args.port}  (тот же Wi-Fi!)")
@@ -346,12 +500,19 @@ def main() -> None:
     log("=" * 60)
     try:
         while True:
-            conn, _ = srv.accept()
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                continue
             threading.Thread(target=handle_client, args=(conn, args.delay), daemon=True).start()
     except KeyboardInterrupt:
         log("\nОстановлено.")
+    finally:
+        try:
+            srv.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
-    import sys
     main()

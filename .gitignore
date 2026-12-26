@@ -9,6 +9,8 @@ logs/
 settings.json
 secret.txt
 supervisor.lock
+state.json
+state.json.tmp
 
 tg-ws-proxy/
 tg-ws-proxy-main/
